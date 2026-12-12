@@ -25,6 +25,8 @@ import {
   Youtube,
   AlertTriangle,
   Send,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { PostOnceConnectButton, PostOnceDialog, PostOnceSignInButton, usePostOnceAccounts, type PostableClip } from "./PostOnceDialog";
 import "./styles.css";
@@ -51,6 +53,17 @@ type EnvironmentStatus = {
   hasLocalWhisperModel: boolean;
   hasOllama: boolean;
   hasYtdlp: boolean;
+};
+
+type ApiStandard = "openai" | "anthropic";
+
+type CustomEndpoint = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  standard: ApiStandard;
 };
 
 type Project = {
@@ -149,8 +162,14 @@ function App() {
   const [transcriptionEngine, setTranscriptionEngine] = useState<"deepgram" | "local">(() => {
     return (localStorage.getItem("autoshorts_transcription_engine") as "deepgram" | "local") || "local";
   });
-  const [llmEngine, setLlmEngine] = useState<"claude" | "deepseek" | "local" | "gemini" | "openai" | "openrouter" | "groq">(() => {
-    return (localStorage.getItem("autoshorts_llm_engine") as "claude" | "deepseek" | "local" | "gemini" | "openai" | "openrouter" | "groq") || "local";
+  const [deepgramModel, setDeepgramModel] = useState(
+    () => localStorage.getItem("autoshorts_deepgram_model") || "nova-2",
+  );
+  const [whisperModel, setWhisperModel] = useState(
+    () => localStorage.getItem("autoshorts_whisper_model") || "base",
+  );
+  const [llmEngine, setLlmEngine] = useState<"claude" | "deepseek" | "local" | "gemini" | "openai" | "openrouter" | "groq" | "custom">(() => {
+    return (localStorage.getItem("autoshorts_llm_engine") as "claude" | "deepseek" | "local" | "gemini" | "openai" | "openrouter" | "groq" | "custom") || "local";
   });
   const [localLlmModel, setLocalLlmModel] = useState(() => {
     return localStorage.getItem("autoshorts_local_llm_model") || "llama3.2";
@@ -194,6 +213,17 @@ function App() {
   const [openrouterModel, setOpenrouterModel] = useState(() => {
     return localStorage.getItem("autoshorts_openrouter_model") || "";
   });
+  const [customEndpoints, setCustomEndpoints] = useState<CustomEndpoint[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("autoshorts_custom_endpoints") || "[]");
+      return Array.isArray(parsed) ? (parsed as CustomEndpoint[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeCustomEndpointId, setActiveCustomEndpointId] = useState(
+    () => localStorage.getItem("autoshorts_active_custom_endpoint") || "",
+  );
 
   const [downloadingModelName, setDownloadingModelName] = useState<string | null>(null);
   const [modelDownloadStatus, setModelDownloadStatus] = useState("");
@@ -264,6 +294,13 @@ function App() {
   const canUseOpenai = environment?.hasOpenaiKey || openaiKey.trim().length > 0;
   const canUseOpenrouter = environment?.hasOpenrouterKey || openrouterKey.trim().length > 0;
   const canUseGroq = environment?.hasGroqKey || groqKey.trim().length > 0;
+  const activeCustomEndpoint =
+    customEndpoints.find((endpoint) => endpoint.id === activeCustomEndpointId) ??
+    customEndpoints[0] ??
+    null;
+  const canUseCustom = Boolean(
+    activeCustomEndpoint?.baseUrl.trim() && activeCustomEndpoint?.model.trim(),
+  );
 
   const canTranscribe = transcriptionEngine === "local"
     ? Boolean(environment?.hasLocalWhisperModel)
@@ -283,7 +320,9 @@ function App() {
               ? canUseOpenrouter
               : llmEngine === "groq"
                 ? canUseGroq
-                : false;
+                : llmEngine === "custom"
+                  ? canUseCustom
+                  : false;
 
   useEffect(() => {
     void refresh();
@@ -298,6 +337,14 @@ function App() {
   useEffect(() => {
     localStorage.setItem("autoshorts_transcription_engine", transcriptionEngine);
   }, [transcriptionEngine]);
+
+  useEffect(() => {
+    localStorage.setItem("autoshorts_deepgram_model", deepgramModel);
+  }, [deepgramModel]);
+
+  useEffect(() => {
+    localStorage.setItem("autoshorts_whisper_model", whisperModel);
+  }, [whisperModel]);
 
   useEffect(() => {
     localStorage.setItem("autoshorts_llm_engine", llmEngine);
@@ -333,6 +380,7 @@ function App() {
 
   const llmModelName = (): string | null => {
     if (llmEngine === "local") return localLlmModel.trim();
+    if (llmEngine === "custom") return activeCustomEndpoint?.model.trim() || null;
     const model =
       llmEngine === "deepseek" ? deepseekModel :
       llmEngine === "openrouter" ? openrouterModel :
@@ -342,6 +390,46 @@ function App() {
       llmEngine === "groq" ? groqModel :
       "";
     return model.trim() || null;
+  };
+
+  const activeLlmKey = (): string => {
+    if (llmEngine === "custom") return activeCustomEndpoint?.apiKey.trim() ?? "";
+    return (
+      llmEngine === "claude" ? anthropicKey.trim() :
+      llmEngine === "deepseek" ? deepseekKey.trim() :
+      llmEngine === "gemini" ? geminiKey.trim() :
+      llmEngine === "openai" ? openaiKey.trim() :
+      llmEngine === "openrouter" ? openrouterKey.trim() :
+      llmEngine === "groq" ? groqKey.trim() : ""
+    );
+  };
+
+  const updateCustomEndpoint = (id: string, patch: Partial<CustomEndpoint>) => {
+    setCustomEndpoints((current) =>
+      current.map((endpoint) => (endpoint.id === id ? { ...endpoint, ...patch } : endpoint)),
+    );
+  };
+
+  const addCustomEndpoint = () => {
+    const endpoint: CustomEndpoint = {
+      id: crypto.randomUUID(),
+      name: "New endpoint",
+      baseUrl: "",
+      apiKey: "",
+      model: "",
+      standard: "openai",
+    };
+    setCustomEndpoints((current) => [...current, endpoint]);
+    setActiveCustomEndpointId(endpoint.id);
+  };
+
+  const deleteCustomEndpoint = (id: string) => {
+    setCustomEndpoints((current) => current.filter((endpoint) => endpoint.id !== id));
+    setActiveCustomEndpointId((current) => {
+      if (current !== id) return current;
+      const remaining = customEndpoints.filter((endpoint) => endpoint.id !== id);
+      return remaining[0]?.id ?? "";
+    });
   };
 
   useEffect(() => {
@@ -375,6 +463,28 @@ function App() {
   useEffect(() => {
     localStorage.setItem("autoshorts_postonce_key", postonceKey);
   }, [postonceKey]);
+
+  useEffect(() => {
+    localStorage.setItem("autoshorts_custom_endpoints", JSON.stringify(customEndpoints));
+  }, [customEndpoints]);
+
+  useEffect(() => {
+    localStorage.setItem("autoshorts_active_custom_endpoint", activeCustomEndpointId);
+  }, [activeCustomEndpointId]);
+
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [ollamaModelsLoading, setOllamaModelsLoading] = useState(false);
+  const loadOllamaModels = async () => {
+    setOllamaModelsLoading(true);
+    try {
+      const ids = await invoke<string[]>("list_llm_models", { provider: "local" });
+      setOllamaModels(ids);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOllamaModelsLoading(false);
+    }
+  };
 
   const pullModelDirectly = async (modelName: string) => {
     setDownloadingModelName(modelName);
@@ -527,21 +637,20 @@ function App() {
         setError("Import successful. Local Ollama server is not running at http://localhost:11434. Please start it to find viral moments.");
         return;
       }
+    } else if (llmEngine === "custom") {
+      if (!canUseCustom) {
+        setError("Import successful. Custom endpoint needs a Base URL and model name. Please add them in settings to analyze viral moments.");
+        return;
+      }
     } else {
-      const activeKey =
-        llmEngine === "claude" ? anthropicKey :
-          llmEngine === "deepseek" ? deepseekKey :
-            llmEngine === "gemini" ? geminiKey :
-              llmEngine === "openai" ? openaiKey :
-                llmEngine === "openrouter" ? openrouterKey :
-                  llmEngine === "groq" ? groqKey : "";
+      const activeKey = activeLlmKey();
       const hasActiveKey =
-        llmEngine === "claude" ? (env.hasAnthropicKey || activeKey.trim().length > 0) :
-          llmEngine === "deepseek" ? (env.hasDeepseekKey || activeKey.trim().length > 0) :
-            llmEngine === "gemini" ? (env.hasGeminiKey || activeKey.trim().length > 0) :
-              llmEngine === "openai" ? (env.hasOpenaiKey || activeKey.trim().length > 0) :
-                llmEngine === "openrouter" ? (env.hasOpenrouterKey || activeKey.trim().length > 0) :
-                  llmEngine === "groq" ? (env.hasGroqKey || activeKey.trim().length > 0) : false;
+        llmEngine === "claude" ? (env.hasAnthropicKey || activeKey.length > 0) :
+          llmEngine === "deepseek" ? (env.hasDeepseekKey || activeKey.length > 0) :
+            llmEngine === "gemini" ? (env.hasGeminiKey || activeKey.length > 0) :
+              llmEngine === "openai" ? (env.hasOpenaiKey || activeKey.length > 0) :
+                llmEngine === "openrouter" ? (env.hasOpenrouterKey || activeKey.length > 0) :
+                  llmEngine === "groq" ? (env.hasGroqKey || activeKey.length > 0) : false;
       if (!hasActiveKey) {
         const engineName =
           llmEngine === "claude" ? "Claude" :
@@ -562,6 +671,7 @@ function App() {
         projectId,
         provider: transcriptionEngine,
         apiKey: transcriptionEngine === "deepgram" ? (deepgramKey.trim() || null) : null,
+        model: transcriptionEngine === "deepgram" ? deepgramModel : whisperModel,
       });
       await refresh(projectId);
     } catch (err) {
@@ -573,18 +683,14 @@ function App() {
     // 2. LLM Moments
     try {
       setBusy("moments");
-      const activeKey =
-        llmEngine === "claude" ? anthropicKey.trim() :
-          llmEngine === "deepseek" ? deepseekKey.trim() :
-            llmEngine === "gemini" ? geminiKey.trim() :
-              llmEngine === "openai" ? openaiKey.trim() :
-                llmEngine === "openrouter" ? openrouterKey.trim() :
-                  llmEngine === "groq" ? groqKey.trim() : "";
+      const activeKey = activeLlmKey();
       await invoke<Candidate[]>("generate_candidates", {
         projectId,
         apiKey: activeKey || null,
         provider: llmEngine,
         modelName: llmModelName(),
+        baseUrl: llmEngine === "custom" ? (activeCustomEndpoint?.baseUrl ?? null) : null,
+        apiStandard: llmEngine === "custom" ? (activeCustomEndpoint?.standard ?? "openai") : null,
         allowDemo: false,
       });
       await refresh(projectId);
@@ -652,6 +758,7 @@ function App() {
         projectId: detail.project.id,
         provider: transcriptionEngine,
         apiKey: transcriptionEngine === "deepgram" ? (deepgramKey.trim() || null) : null,
+        model: transcriptionEngine === "deepgram" ? deepgramModel : whisperModel,
       });
       await refresh(detail.project.id);
     });
@@ -660,19 +767,15 @@ function App() {
   async function moments(allowDemo: boolean) {
     if (!detail) return;
     await run("moments", async () => {
-      const activeKey =
-        llmEngine === "claude" ? anthropicKey.trim() :
-          llmEngine === "deepseek" ? deepseekKey.trim() :
-            llmEngine === "gemini" ? geminiKey.trim() :
-              llmEngine === "openai" ? openaiKey.trim() :
-                llmEngine === "openrouter" ? openrouterKey.trim() :
-                  llmEngine === "groq" ? groqKey.trim() : "";
+      const activeKey = activeLlmKey();
       try {
         await invoke<Candidate[]>("generate_candidates", {
           projectId: detail.project.id,
           apiKey: activeKey || null,
           provider: llmEngine,
           modelName: llmModelName(),
+          baseUrl: llmEngine === "custom" ? (activeCustomEndpoint?.baseUrl ?? null) : null,
+          apiStandard: llmEngine === "custom" ? (activeCustomEndpoint?.standard ?? "openai") : null,
           allowDemo,
         });
         await refresh(detail.project.id);
@@ -948,17 +1051,49 @@ function App() {
                         <option value="openai">OpenAI (Cloud)</option>
                         <option value="openrouter">OpenRouter (Cloud)</option>
                         <option value="groq">Groq (Cloud)</option>
+                        <option value="custom">Custom Endpoint (BYOK)</option>
                       </select>
                     </label>
                     {transcriptionEngine === "deepgram" && (
+                      <>
+                        <label>
+                          <span>Deepgram API Key</span>
+                          <input
+                            value={deepgramKey}
+                            onChange={(event) => setDeepgramKey(event.target.value)}
+                            placeholder={environment?.hasDeepgramKey ? "Loaded from env" : "Optional (Deepgram API Key)"}
+                            type="password"
+                          />
+                        </label>
+                        <label>
+                          <span>Deepgram Model</span>
+                          <select
+                            value={deepgramModel}
+                            onChange={(event) => setDeepgramModel(event.target.value)}
+                          >
+                            <option value="nova-3">nova-3</option>
+                            <option value="nova-2">nova-2 (default)</option>
+                            <option value="enhanced">enhanced</option>
+                            <option value="base">base</option>
+                          </select>
+                        </label>
+                      </>
+                    )}
+                    {transcriptionEngine === "local" && (
                       <label>
-                        <span>Deepgram API Key</span>
-                        <input
-                          value={deepgramKey}
-                          onChange={(event) => setDeepgramKey(event.target.value)}
-                          placeholder={environment?.hasDeepgramKey ? "Loaded from env" : "Optional (Deepgram API Key)"}
-                          type="password"
-                        />
+                        <span>Whisper Model</span>
+                        <select
+                          value={whisperModel}
+                          onChange={(event) => setWhisperModel(event.target.value)}
+                        >
+                          <option value="tiny">tiny (fastest)</option>
+                          <option value="base">base (default)</option>
+                          <option value="small">small</option>
+                          <option value="medium">medium</option>
+                          <option value="large">large</option>
+                          <option value="large-v3">large-v3</option>
+                          <option value="turbo">turbo</option>
+                        </select>
                       </label>
                     )}
                     {llmEngine === "claude" && (
@@ -972,15 +1107,14 @@ function App() {
                             type="password"
                           />
                         </label>
-                        <label>
-                          <span>Claude Model</span>
-                          <input
-                            value={claudeModel}
-                            onChange={(event) => setClaudeModel(event.target.value)}
-                            placeholder="Optional (default: claude-sonnet-5-5)"
-                            type="text"
-                          />
-                        </label>
+                        <ModelPicker
+                          label="Claude Model"
+                          value={claudeModel}
+                          onChange={setClaudeModel}
+                          provider="claude"
+                          apiKey={anthropicKey}
+                          placeholder="Optional (default: claude-sonnet-5-5)"
+                        />
                       </>
                     )}
                     {llmEngine === "deepseek" && (
@@ -994,15 +1128,14 @@ function App() {
                             type="password"
                           />
                         </label>
-                        <label>
-                          <span>DeepSeek Model</span>
-                          <input
-                            value={deepseekModel}
-                            onChange={(event) => setDeepseekModel(event.target.value)}
-                            placeholder="Optional (default: deepseek-v4-flash, or deepseek-v4-pro)"
-                            type="text"
-                          />
-                        </label>
+                        <ModelPicker
+                          label="DeepSeek Model"
+                          value={deepseekModel}
+                          onChange={setDeepseekModel}
+                          provider="deepseek"
+                          apiKey={deepseekKey}
+                          placeholder="Optional (default: deepseek-v4-flash, or deepseek-v4-pro)"
+                        />
                       </>
                     )}
                     {llmEngine === "gemini" && (
@@ -1016,15 +1149,14 @@ function App() {
                             type="password"
                           />
                         </label>
-                        <label>
-                          <span>Gemini Model</span>
-                          <input
-                            value={geminiModel}
-                            onChange={(event) => setGeminiModel(event.target.value)}
-                            placeholder="Optional (default: gemini-flash-latest)"
-                            type="text"
-                          />
-                        </label>
+                        <ModelPicker
+                          label="Gemini Model"
+                          value={geminiModel}
+                          onChange={setGeminiModel}
+                          provider="gemini"
+                          apiKey={geminiKey}
+                          placeholder="Optional (default: gemini-flash-latest)"
+                        />
                       </>
                     )}
                     {llmEngine === "openai" && (
@@ -1038,15 +1170,14 @@ function App() {
                             type="password"
                           />
                         </label>
-                        <label>
-                          <span>OpenAI Model</span>
-                          <input
-                            value={openaiModel}
-                            onChange={(event) => setOpenaiModel(event.target.value)}
-                            placeholder="Optional (default: gpt-4o-mini)"
-                            type="text"
-                          />
-                        </label>
+                        <ModelPicker
+                          label="OpenAI Model"
+                          value={openaiModel}
+                          onChange={setOpenaiModel}
+                          provider="openai"
+                          apiKey={openaiKey}
+                          placeholder="Optional (default: gpt-4o-mini)"
+                        />
                       </>
                     )}
                     {llmEngine === "openrouter" && (
@@ -1060,15 +1191,14 @@ function App() {
                             type="password"
                           />
                         </label>
-                        <label>
-                          <span>OpenRouter Model</span>
-                          <input
-                            value={openrouterModel}
-                            onChange={(event) => setOpenrouterModel(event.target.value)}
-                            placeholder="Optional (e.g. google/gemini-2.5-flash, deepseek/deepseek-r1)"
-                            type="text"
-                          />
-                        </label>
+                        <ModelPicker
+                          label="OpenRouter Model"
+                          value={openrouterModel}
+                          onChange={setOpenrouterModel}
+                          provider="openrouter"
+                          apiKey={openrouterKey}
+                          placeholder="Optional (e.g. google/gemini-2.5-flash, deepseek/deepseek-r1)"
+                        />
                       </>
                     )}
                     {llmEngine === "groq" && (
@@ -1082,15 +1212,115 @@ function App() {
                             type="password"
                           />
                         </label>
+                        <ModelPicker
+                          label="Groq Model"
+                          value={groqModel}
+                          onChange={setGroqModel}
+                          provider="groq"
+                          apiKey={groqKey}
+                          placeholder="Optional (default: openai/gpt-oss-120b)"
+                        />
+                      </>
+                    )}
+
+                    {llmEngine === "custom" && (
+                      <>
                         <label>
-                          <span>Groq Model</span>
-                          <input
-                            value={groqModel}
-                            onChange={(event) => setGroqModel(event.target.value)}
-                            placeholder="Optional (default: openai/gpt-oss-120b)"
-                            type="text"
-                          />
+                          <span>Saved Endpoint</span>
+                          <div style={{ display: 'flex', gap: '8px' }}>
+                            <select
+                              value={activeCustomEndpoint?.id ?? ""}
+                              onChange={(event) => setActiveCustomEndpointId(event.target.value)}
+                            >
+                              {customEndpoints.length === 0 && (
+                                <option value="">No endpoints yet</option>
+                              )}
+                              {customEndpoints.map((endpoint) => (
+                                <option key={endpoint.id} value={endpoint.id}>
+                                  {endpoint.name || "(unnamed)"} — {endpoint.standard}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="icon-button"
+                              style={{ minHeight: '36px', height: '36px' }}
+                              onClick={addCustomEndpoint}
+                              title="Add a new endpoint"
+                            >
+                              <Plus size={14} /> Add
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-button"
+                              style={{ minHeight: '36px', height: '36px' }}
+                              onClick={() => activeCustomEndpoint && deleteCustomEndpoint(activeCustomEndpoint.id)}
+                              disabled={!activeCustomEndpoint}
+                              title="Delete this endpoint"
+                            >
+                              <Trash2 size={14} /> Delete
+                            </button>
+                          </div>
                         </label>
+                        {activeCustomEndpoint ? (
+                          <>
+                            <label>
+                              <span>Name</span>
+                              <input
+                                value={activeCustomEndpoint.name}
+                                onChange={(event) => updateCustomEndpoint(activeCustomEndpoint.id, { name: event.target.value })}
+                                placeholder="e.g. LM Studio, My Proxy"
+                                type="text"
+                              />
+                            </label>
+                            <label>
+                              <span>API Standard</span>
+                              <select
+                                value={activeCustomEndpoint.standard}
+                                onChange={(event) =>
+                                  updateCustomEndpoint(activeCustomEndpoint.id, {
+                                    standard: event.target.value as ApiStandard,
+                                  })
+                                }
+                              >
+                                <option value="openai">OpenAI compatible</option>
+                                <option value="anthropic">Anthropic compatible</option>
+                              </select>
+                            </label>
+                            <label>
+                              <span>Base URL</span>
+                              <input
+                                value={activeCustomEndpoint.baseUrl}
+                                onChange={(event) => updateCustomEndpoint(activeCustomEndpoint.id, { baseUrl: event.target.value })}
+                                placeholder="http://localhost:1234/v1"
+                                type="text"
+                              />
+                            </label>
+                            <label>
+                              <span>API Key</span>
+                              <input
+                                value={activeCustomEndpoint.apiKey}
+                                onChange={(event) => updateCustomEndpoint(activeCustomEndpoint.id, { apiKey: event.target.value })}
+                                placeholder="Optional (leave blank for local servers)"
+                                type="password"
+                              />
+                            </label>
+                            <ModelPicker
+                              label="Model"
+                              value={activeCustomEndpoint.model}
+                              onChange={(value) => updateCustomEndpoint(activeCustomEndpoint.id, { model: value })}
+                              provider="custom"
+                              apiKey={activeCustomEndpoint.apiKey}
+                              baseUrl={activeCustomEndpoint.baseUrl}
+                              apiStandard={activeCustomEndpoint.standard}
+                              placeholder="e.g. llama-3.1-8b-instruct"
+                            />
+                          </>
+                        ) : (
+                          <p style={{ opacity: 0.7, fontSize: "0.85rem" }}>
+                            Add an endpoint to configure its URL, API standard, key, and model.
+                          </p>
+                        )}
                       </>
                     )}
 
@@ -1103,7 +1333,24 @@ function App() {
                             onChange={(event) => setLocalLlmModel(event.target.value)}
                             placeholder="e.g. llama3.2, qwen2.5:7b"
                             type="text"
+                            list="model-list-ollama"
                           />
+                          <datalist id="model-list-ollama">
+                            {ollamaModels.map((model) => (
+                              <option key={model} value={model} />
+                            ))}
+                          </datalist>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            style={{ minHeight: '36px', height: '36px' }}
+                            onClick={() => void loadOllamaModels()}
+                            disabled={ollamaModelsLoading}
+                            title="List installed Ollama models"
+                          >
+                            {ollamaModelsLoading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                            {ollamaModelsLoading ? "Loading" : "Load"}
+                          </button>
                           <button
                             type="button"
                             className="icon-button"
@@ -1658,6 +1905,104 @@ function EmptyState({ icon, label }: { icon: React.ReactNode; label: string }) {
       {icon}
       <span>{label}</span>
     </div>
+  );
+}
+
+type ModelPickerProps = {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  provider: string;
+  apiKey: string;
+  baseUrl?: string | null;
+  apiStandard?: ApiStandard | null;
+  placeholder?: string;
+};
+
+function ModelPicker({
+  label,
+  value,
+  onChange,
+  provider,
+  apiKey,
+  baseUrl = null,
+  apiStandard = null,
+  placeholder,
+}: ModelPickerProps) {
+  const [models, setModels] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const listId = `model-list-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+  const load = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const ids = await invoke<string[]>("list_llm_models", {
+        provider,
+        apiKey: apiKey.trim() || null,
+        baseUrl: baseUrl?.trim() || null,
+        apiStandard: apiStandard ?? null,
+      });
+      setModels(ids);
+      if (ids.length === 0) {
+        setLoadError("No models returned by the endpoint.");
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <label>
+      <span>{label}</span>
+      <div style={{ display: "flex", gap: "8px" }}>
+        <input
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          type="text"
+          list={listId}
+        />
+        <datalist id={listId}>
+          {models.map((model) => (
+            <option key={model} value={model} />
+          ))}
+        </datalist>
+        <button
+          type="button"
+          className="icon-button"
+          style={{ minHeight: "36px", height: "36px" }}
+          onClick={() => void load()}
+          disabled={loading}
+          title="Fetch the model list from the API"
+        >
+          {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+          {loading ? "Loading" : "Load"}
+        </button>
+      </div>
+      {models.length > 0 && (
+        <select
+          value=""
+          onChange={(event) => {
+            if (event.target.value) onChange(event.target.value);
+          }}
+          style={{ marginTop: "6px" }}
+        >
+          <option value="">{`Browse ${models.length} model${models.length === 1 ? "" : "s"}…`}</option>
+          {models.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      )}
+      {loadError && (
+        <span style={{ color: "var(--danger, #e5484d)", fontSize: "0.8rem" }}>{loadError}</span>
+      )}
+    </label>
   );
 }
 

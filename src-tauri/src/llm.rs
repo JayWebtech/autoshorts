@@ -553,6 +553,339 @@ Ensure the 'start' and 'end' values correspond to actual timestamps in the trans
     parse_candidate_json(&res_body.message.content, min_duration)
 }
 
+fn candidate_prompt(segments: &str) -> String {
+    format!(
+        "You are an elite, world-class social media strategist with a track record of generating viral multi-million-view Shorts, TikToks, and Reels. \
+Your sole objective is to identify the ABSOLUTE BEST, most highly-engaging, and trend-setting short-form clip candidates from the provided transcript. \
+Do NOT pick random or mediocre segments. Be ruthless in your selection, but extract AS MANY highly viral moments as possible. \
+Every candidate must have an insanely strong, curiosity-inducing hook in the first 3 seconds to stop the scroll. \
+Clips should be 30-90 seconds long, completely self-contained, cut at clean boundaries, and deliver a massive payoff (a mind-blowing fact, hilarious joke, highly controversial opinion, or deep emotional insight). \
+Return up to 25 candidates as JSON matching exactly this schema: \
+{{\"candidates\":[{{\"start\":0.0,\"end\":0.0,\"score\":0.0,\"hook\":\"...\",\"rationale\":\"...\"}}]}}
+
+Transcript:
+{segments}"
+    )
+}
+
+fn min_candidate_duration(transcript: &NormalizedTranscript) -> f64 {
+    if transcript.duration < 60.0 {
+        (transcript.duration * 0.5).max(5.0)
+    } else {
+        30.0
+    }
+}
+
+/// Resolves the request URL from a user-supplied base URL. A base URL like
+/// `https://host/v1` becomes `.../chat/completions` or `.../v1/messages`. Passing
+/// an already-complete OpenAI path is left untouched.
+fn join_endpoint(base: &str, standard: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    match standard {
+        "anthropic" => {
+            if base.ends_with("/v1") {
+                format!("{base}/messages")
+            } else {
+                format!("{base}/v1/messages")
+            }
+        }
+        _ => {
+            if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else {
+                format!("{base}/chat/completions")
+            }
+        }
+    }
+}
+
+pub async fn detect_candidates_with_openai_compatible(
+    transcript: &NormalizedTranscript,
+    api_key: &str,
+    base_url: &str,
+    model_name: &str,
+) -> Result<Vec<CandidateDraft>> {
+    let prompt = candidate_prompt(&compact_segments(&transcript.segments));
+    let url = join_endpoint(base_url, "openai");
+
+    let mut request = reqwest::Client::new().post(&url).json(&json!({
+        "model": model_name,
+        "messages": [
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        "temperature": 0.2,
+        "response_format": {
+            "type": "json_object"
+        }
+    }));
+    if !api_key.is_empty() {
+        request = request.header("Authorization", format!("Bearer {api_key}"));
+    }
+
+    let response = request
+        .send()
+        .await
+        .context("calling the custom OpenAI-compatible endpoint")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "Custom OpenAI-compatible request failed for model \"{model_name}\" ({status}): {body}"
+        ));
+    }
+
+    let res_body: ChatCompletionResponse = response
+        .json()
+        .await
+        .context("parsing the custom OpenAI-compatible response")?;
+    let text = res_body
+        .choices
+        .first()
+        .map(|c| c.message.content.clone())
+        .ok_or_else(|| anyhow!("Custom endpoint response did not include choices content"))?;
+
+    parse_candidate_json(&text, min_candidate_duration(transcript))
+}
+
+pub async fn detect_candidates_with_anthropic_compatible(
+    transcript: &NormalizedTranscript,
+    api_key: &str,
+    base_url: &str,
+    model_name: &str,
+) -> Result<Vec<CandidateDraft>> {
+    let prompt = candidate_prompt(&compact_segments(&transcript.segments));
+    let url = join_endpoint(base_url, "anthropic");
+
+    let mut request = reqwest::Client::new()
+        .post(&url)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": model_name,
+            "max_tokens": 8192,
+            "temperature": 0.2,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                }
+            ]
+        }));
+    if !api_key.is_empty() {
+        request = request.header("x-api-key", api_key);
+    }
+
+    let response = request
+        .send()
+        .await
+        .context("calling the custom Anthropic-compatible endpoint")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "Custom Anthropic-compatible request failed for model \"{model_name}\" ({status}): {body}"
+        ));
+    }
+
+    let message: AnthropicMessage = response
+        .json()
+        .await
+        .context("parsing the custom Anthropic-compatible response")?;
+    let text = message
+        .content
+        .into_iter()
+        .find_map(|content| content.text)
+        .ok_or_else(|| anyhow!("Custom endpoint response did not include text content"))?;
+
+    parse_candidate_json(&text, min_candidate_duration(transcript))
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelList {
+    #[serde(default)]
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelEntry {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiModelList {
+    #[serde(default)]
+    models: Vec<GeminiModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiModelEntry {
+    name: String,
+    #[serde(default, rename = "supportedGenerationMethods")]
+    supported_generation_methods: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagList {
+    #[serde(default)]
+    models: Vec<OllamaTag>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTag {
+    name: String,
+}
+
+/// The URL that lists models for a user-supplied base URL. Mirrors
+/// `join_endpoint`, and tolerates a base that already points at a chat path.
+fn models_endpoint(base: &str, standard: &str) -> String {
+    let mut base = base.trim().trim_end_matches('/');
+    if standard == "anthropic" {
+        base = base.strip_suffix("/messages").unwrap_or(base);
+        if base.ends_with("/v1") {
+            format!("{base}/models")
+        } else {
+            format!("{base}/v1/models")
+        }
+    } else {
+        base = base.strip_suffix("/chat/completions").unwrap_or(base);
+        if base.ends_with("/models") {
+            base.to_string()
+        } else {
+            format!("{base}/models")
+        }
+    }
+}
+
+fn bearer_get(url: &str, api_key: &str) -> reqwest::RequestBuilder {
+    let mut request = reqwest::Client::new().get(url);
+    if !api_key.trim().is_empty() {
+        request = request.header("Authorization", format!("Bearer {}", api_key.trim()));
+    }
+    request
+}
+
+fn anthropic_get(url: &str, api_key: &str) -> reqwest::RequestBuilder {
+    let mut request = reqwest::Client::new()
+        .get(url)
+        .header("anthropic-version", "2023-06-01");
+    if !api_key.trim().is_empty() {
+        request = request.header("x-api-key", api_key.trim());
+    }
+    request
+}
+
+fn sorted_dedup(mut values: Vec<String>) -> Vec<String> {
+    values.retain(|value| !value.trim().is_empty());
+    values.sort();
+    values.dedup();
+    values
+}
+
+/// OpenAI/Anthropic-style `{ "data": [ { "id": "..." } ] }` response.
+async fn model_ids(request: reqwest::RequestBuilder) -> Result<Vec<String>> {
+    let response = request.send().await.context("requesting the model list")?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!("Model list request failed ({status}): {body}"));
+    }
+    let list: ModelList = response.json().await.context("parsing the model list")?;
+    Ok(sorted_dedup(list.data.into_iter().map(|entry| entry.id).collect()))
+}
+
+async fn gemini_models(api_key: &str) -> Result<Vec<String>> {
+    let mut request = reqwest::Client::new()
+        .get("https://generativelanguage.googleapis.com/v1beta/models");
+    if !api_key.trim().is_empty() {
+        request = request.header("x-goog-api-key", api_key.trim());
+    }
+    let response = request.send().await.context("requesting the Gemini model list")?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!("Gemini model list request failed ({status}): {body}"));
+    }
+    let list: GeminiModelList = response
+        .json()
+        .await
+        .context("parsing the Gemini model list")?;
+    let names = list
+        .models
+        .into_iter()
+        .filter(|entry| {
+            entry.supported_generation_methods.is_empty()
+                || entry
+                    .supported_generation_methods
+                    .iter()
+                    .any(|method| method == "generateContent")
+        })
+        .map(|entry| entry.name.trim_start_matches("models/").to_string())
+        .collect();
+    Ok(sorted_dedup(names))
+}
+
+async fn ollama_models() -> Result<Vec<String>> {
+    let response = reqwest::Client::new()
+        .get("http://localhost:11434/api/tags")
+        .send()
+        .await
+        .context("requesting the local Ollama model list")?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(anyhow!("Ollama model list request failed ({status}): {body}"));
+    }
+    let list: OllamaTagList = response
+        .json()
+        .await
+        .context("parsing the Ollama model list")?;
+    Ok(sorted_dedup(list.models.into_iter().map(|tag| tag.name).collect()))
+}
+
+/// Fetches the model IDs a provider currently exposes, straight from its API.
+pub async fn list_models(
+    provider: &str,
+    api_key: &str,
+    base_url: Option<&str>,
+    api_standard: Option<&str>,
+) -> Result<Vec<String>> {
+    match provider {
+        "openai" => model_ids(bearer_get("https://api.openai.com/v1/models", api_key)).await,
+        "deepseek" => model_ids(bearer_get("https://api.deepseek.com/models", api_key)).await,
+        "groq" => model_ids(bearer_get("https://api.groq.com/openai/v1/models", api_key)).await,
+        "openrouter" => {
+            model_ids(bearer_get("https://openrouter.ai/api/v1/models", api_key)).await
+        }
+        "claude" => {
+            model_ids(anthropic_get(
+                "https://api.anthropic.com/v1/models?limit=1000",
+                api_key,
+            ))
+            .await
+        }
+        "gemini" => gemini_models(api_key).await,
+        "local" | "ollama" => ollama_models().await,
+        "custom" => {
+            let base = base_url.unwrap_or("").trim();
+            if base.is_empty() {
+                return Err(anyhow!("Set a Base URL before loading models."));
+            }
+            let standard = api_standard.unwrap_or("openai");
+            let url = models_endpoint(base, standard);
+            if standard == "anthropic" {
+                model_ids(anthropic_get(&url, api_key)).await
+            } else {
+                model_ids(bearer_get(&url, api_key)).await
+            }
+        }
+        other => Err(anyhow!("Cannot list models for unknown provider \"{other}\".")),
+    }
+}
+
 /// The model chosen in API Settings, else the provider's environment variable,
 /// else `default`. Providers retire models often (issues #33, #46, #58), so the
 /// user can always switch without waiting for a new release.
@@ -749,5 +1082,44 @@ mod tests {
         assert_eq!(pick_model(Some("  deepseek-v4-pro "), UNSET, "fallback"), "deepseek-v4-pro");
         assert_eq!(pick_model(Some("   "), UNSET, "fallback"), "fallback");
         assert_eq!(pick_model(None, UNSET, "fallback"), "fallback");
+    }
+
+    #[test]
+    fn join_endpoint_appends_the_right_path_per_standard() {
+        assert_eq!(join_endpoint("https://x/v1", "openai"), "https://x/v1/chat/completions");
+        assert_eq!(join_endpoint("https://x/v1/", "openai"), "https://x/v1/chat/completions");
+        assert_eq!(join_endpoint("https://x", "openai"), "https://x/chat/completions");
+        assert_eq!(
+            join_endpoint("https://x/v1/chat/completions", "openai"),
+            "https://x/v1/chat/completions"
+        );
+        assert_eq!(join_endpoint("https://x", "anthropic"), "https://x/v1/messages");
+        assert_eq!(join_endpoint("https://x/v1", "anthropic"), "https://x/v1/messages");
+        assert_eq!(join_endpoint("https://x/v1/", "anthropic"), "https://x/v1/messages");
+    }
+
+    #[test]
+    fn models_endpoint_targets_the_list_path_per_standard() {
+        assert_eq!(models_endpoint("https://x/v1", "openai"), "https://x/v1/models");
+        assert_eq!(models_endpoint("https://x/v1/", "openai"), "https://x/v1/models");
+        assert_eq!(models_endpoint("https://x", "openai"), "https://x/models");
+        assert_eq!(
+            models_endpoint("https://x/v1/chat/completions", "openai"),
+            "https://x/v1/models"
+        );
+        assert_eq!(models_endpoint("https://x", "anthropic"), "https://x/v1/models");
+        assert_eq!(models_endpoint("https://x/v1", "anthropic"), "https://x/v1/models");
+        assert_eq!(
+            models_endpoint("https://x/v1/messages", "anthropic"),
+            "https://x/v1/models"
+        );
+    }
+
+    #[test]
+    fn sorted_dedup_removes_blanks_and_duplicates() {
+        assert_eq!(
+            sorted_dedup(vec!["b".into(), "a".into(), "b".into(), " ".into()]),
+            vec!["a".to_string(), "b".to_string()]
+        );
     }
 }
