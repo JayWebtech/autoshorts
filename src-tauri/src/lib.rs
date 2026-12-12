@@ -355,6 +355,7 @@ async fn transcribe_project(
     project_id: String,
     provider: String,
     api_key: Option<String>,
+    model: Option<String>,
 ) -> Result<Transcript, String> {
     let db = state.db.clone();
     let data_dir = state.data_dir.clone();
@@ -375,9 +376,13 @@ async fn transcribe_project(
                 &data_dir.join("projects").join(&project_id),
             )
             .map_err(to_command_error)?;
-            transcription::transcribe_deepgram(&audio_path.to_string_lossy(), &key)
-                .await
-                .map_err(to_command_error)?
+            transcription::transcribe_deepgram(
+                &audio_path.to_string_lossy(),
+                &key,
+                model.as_deref(),
+            )
+            .await
+            .map_err(to_command_error)?
         }
         "local" => {
             let has_whisper = tokio::task::spawn_blocking(transcription::whisper_available)
@@ -391,9 +396,13 @@ async fn transcribe_project(
                 &data_dir.join("projects").join(&project_id),
             )
             .map_err(to_command_error)?;
-            transcription::transcribe_local(&audio_path.to_string_lossy(), &data_dir)
-                .await
-                .map_err(to_command_error)?
+            transcription::transcribe_local(
+                &audio_path.to_string_lossy(),
+                &data_dir,
+                model.as_deref(),
+            )
+            .await
+            .map_err(to_command_error)?
         }
         other => return Err(format!("Unsupported transcription provider: {other}")),
     };
@@ -437,6 +446,8 @@ async fn generate_candidates(
     api_key: Option<String>,
     provider: Option<String>,
     model_name: Option<String>,
+    base_url: Option<String>,
+    api_standard: Option<String>,
     _allow_demo: bool,
 ) -> Result<Vec<Candidate>, String> {
     let db = state.db.clone();
@@ -508,6 +519,35 @@ async fn generate_candidates(
             llm::detect_candidates_with_groq(&normalized, &key, model_name.as_deref())
                 .await
                 .map_err(to_command_error)?
+        }
+        "custom" => {
+            let base_url = base_url
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "Custom endpoint requires a Base URL.".to_string())?;
+            let model = model_name
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "Custom endpoint requires a model name.".to_string())?;
+            let standard = api_standard.unwrap_or_else(|| "openai".to_string());
+            // Key is optional: local servers (LM Studio, etc.) usually need none.
+            let key = api_key.unwrap_or_default();
+            match standard.as_str() {
+                "anthropic" => {
+                    llm::detect_candidates_with_anthropic_compatible(
+                        &normalized, &key, &base_url, &model,
+                    )
+                    .await
+                    .map_err(to_command_error)?
+                }
+                _ => {
+                    llm::detect_candidates_with_openai_compatible(
+                        &normalized, &key, &base_url, &model,
+                    )
+                    .await
+                    .map_err(to_command_error)?
+                }
+            }
         }
         _ => {
             let key = api_key
@@ -729,6 +769,27 @@ async fn post_clip_to_postonce(
 }
 
 #[tauri::command]
+async fn list_llm_models(
+    provider: Option<String>,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    api_standard: Option<String>,
+) -> Result<Vec<String>, String> {
+    let provider = provider
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "deepseek".to_string());
+    llm::list_models(
+        &provider,
+        api_key.as_deref().unwrap_or(""),
+        base_url.as_deref(),
+        api_standard.as_deref(),
+    )
+    .await
+    .map_err(to_command_error)
+}
+
+#[tauri::command]
 fn delete_project(state: tauri::State<'_, AppState>, project_id: String) -> Result<(), String> {
     state.db.delete_project(&project_id).map_err(to_command_error)
 }
@@ -772,6 +833,7 @@ pub fn run() {
             transcribe_project,
             save_demo_transcript,
             generate_candidates,
+            list_llm_models,
             set_selected_clip_count,
             render_flat_clip_for_candidate,
             delete_project,

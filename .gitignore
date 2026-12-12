@@ -5,3 +5,7 @@ src-tauri/target
 .env
 .DS_Store
 *.log
+
+# agent harness / local tooling
+.commandcode/
+src-tauri/gen/schemas/linux-schema.json

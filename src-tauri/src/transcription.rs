@@ -12,13 +12,44 @@ use serde_json::Value;
 use crate::models::{NormalizedTranscript, TranscriptSegment, TranscriptWord};
 use crate::platform::{background_command, output_with_timeout, path_exists};
 
-pub async fn transcribe_deepgram(audio_path: &str, api_key: &str) -> Result<NormalizedTranscript> {
+/// Deepgram model used when the user has not picked one.
+pub const DEFAULT_DEEPGRAM_MODEL: &str = "nova-2";
+/// Models offered in the UI. `nova-2` stays the default so existing behaviour
+/// is unchanged; `nova-3` is the newer option.
+pub const DEEPGRAM_MODELS: &[&str] = &["nova-3", "nova-2", "enhanced", "base"];
+/// Local Whisper models offered in the UI, smallest to largest.
+pub const WHISPER_MODELS: &[&str] = &[
+    "tiny", "base", "small", "medium", "large", "large-v3", "turbo",
+];
+/// Whisper model used when the user has not picked one.
+pub const DEFAULT_WHISPER_MODEL: &str = "base";
+
+fn resolve_model(requested: Option<&str>, allowed: &[&str], default: &str) -> String {
+    requested
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .filter(|model| allowed.contains(model))
+        .unwrap_or(default)
+        .to_string()
+}
+
+pub async fn transcribe_deepgram(
+    audio_path: &str,
+    api_key: &str,
+    model: Option<&str>,
+) -> Result<NormalizedTranscript> {
     let bytes = tokio::fs::read(audio_path)
         .await
         .with_context(|| format!("reading audio file {audio_path}"))?;
 
+    // Model is constrained to DEEPGRAM_MODELS, so it is safe to place directly in the URL.
+    let model = resolve_model(model, DEEPGRAM_MODELS, DEFAULT_DEEPGRAM_MODEL);
+    let url = format!(
+        "https://api.deepgram.com/v1/listen?model={model}&smart_format=true&diarize=true&punctuate=true&filler_words=true"
+    );
+
     let response = reqwest::Client::new()
-        .post("https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&diarize=true&punctuate=true&filler_words=true")
+        .post(url)
         .header("Authorization", format!("Token {api_key}"))
         .header("Content-Type", "audio/wav")
         .body(bytes)
@@ -454,16 +485,21 @@ if __name__ == "__main__":
 
 /// Transcribes `audio_path` with local Whisper. `work_dir` is the app's data
 /// folder, where the helper script is written.
-pub async fn transcribe_local(audio_path: &str, work_dir: &Path) -> Result<NormalizedTranscript> {
+pub async fn transcribe_local(
+    audio_path: &str,
+    work_dir: &Path,
+    model: Option<&str>,
+) -> Result<NormalizedTranscript> {
     let audio_path = audio_path.to_string();
     let work_dir = work_dir.to_path_buf();
+    let model = resolve_model(model, WHISPER_MODELS, DEFAULT_WHISPER_MODEL);
 
     tokio::task::spawn_blocking(move || {
         if let Some(python) = find_whisper_python() {
-            return transcribe_with_python(&python, &audio_path, &work_dir);
+            return transcribe_with_python(&python, &audio_path, &work_dir, &model);
         }
         if let Some(cli) = find_whisper_cli() {
-            return transcribe_with_cli(&cli, &audio_path);
+            return transcribe_with_cli(&cli, &audio_path, &model);
         }
         Err(anyhow!(WHISPER_MISSING_MESSAGE))
     })
@@ -471,7 +507,12 @@ pub async fn transcribe_local(audio_path: &str, work_dir: &Path) -> Result<Norma
     .context("local Whisper task failed")?
 }
 
-fn transcribe_with_python(python: &Path, audio_path: &str, work_dir: &Path) -> Result<NormalizedTranscript> {
+fn transcribe_with_python(
+    python: &Path,
+    audio_path: &str,
+    work_dir: &Path,
+    model: &str,
+) -> Result<NormalizedTranscript> {
     std::fs::create_dir_all(work_dir)
         .with_context(|| format!("creating {}", work_dir.display()))?;
     // Always rewrite, so a copy left by an older app version is replaced.
@@ -482,7 +523,7 @@ fn transcribe_with_python(python: &Path, audio_path: &str, work_dir: &Path) -> R
     let output = background_command(python)
         .arg(&script_path)
         .arg(audio_path)
-        .arg("base")
+        .arg(model)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
@@ -513,7 +554,7 @@ fn transcribe_with_python(python: &Path, audio_path: &str, work_dir: &Path) -> R
     serde_json::from_str(json).context("parsing the Whisper transcript")
 }
 
-fn transcribe_with_cli(cli: &Path, audio_path: &str) -> Result<NormalizedTranscript> {
+fn transcribe_with_cli(cli: &Path, audio_path: &str, model: &str) -> Result<NormalizedTranscript> {
     let audio = Path::new(audio_path);
     let audio_dir = audio
         .parent()
@@ -527,7 +568,7 @@ fn transcribe_with_cli(cli: &Path, audio_path: &str) -> Result<NormalizedTranscr
 
     let output = background_command(cli)
         .arg(audio_path)
-        .args(["--model", "base"])
+        .args(["--model", model])
         .args(["--output_format", "json"])
         .arg("--output_dir")
         .arg(audio_dir)
@@ -635,7 +676,7 @@ class _Model:
         };
         assert!(python_has_whisper(&python));
 
-        let transcript = transcribe_with_python(&python, "audio.wav", &dir).unwrap();
+        let transcript = transcribe_with_python(&python, "audio.wav", &dir, "base").unwrap();
         assert_eq!(transcript.segments.len(), 1);
         assert_eq!(transcript.segments[0].text, "Hello café");
         assert_eq!(transcript.words.len(), 2);
@@ -657,5 +698,20 @@ class _Model:
     fn tail_keeps_the_end() {
         assert_eq!(tail("  abcdef  ", 3), "def");
         assert_eq!(tail("ab", 3), "ab");
+    }
+
+    #[test]
+    fn resolve_model_uses_allowed_values_and_falls_back_to_default() {
+        assert_eq!(resolve_model(Some("nova-3"), DEEPGRAM_MODELS, "nova-2"), "nova-3");
+        assert_eq!(resolve_model(Some("  "), DEEPGRAM_MODELS, "nova-2"), "nova-2");
+        assert_eq!(resolve_model(None, DEEPGRAM_MODELS, "nova-2"), "nova-2");
+        // Unknown/unsafe values never reach the request; they fall back.
+        assert_eq!(resolve_model(Some("nova-9"), DEEPGRAM_MODELS, "nova-2"), "nova-2");
+        assert_eq!(
+            resolve_model(Some("base&evil=1"), DEEPGRAM_MODELS, "nova-2"),
+            "nova-2"
+        );
+        assert_eq!(resolve_model(Some("small"), WHISPER_MODELS, "base"), "small");
+        assert_eq!(resolve_model(Some("huge"), WHISPER_MODELS, "base"), "base");
     }
 }
