@@ -400,6 +400,21 @@ struct ClaudeMessage<'a> {
     content: String,
 }
 
+fn build_claude_request_body(model: &str, prompt: String) -> serde_json::Value {
+    json!({
+        "model": model,
+        // Up to 25 candidates with hooks and rationales needs more than 1800
+        // tokens; a cut-off reply is invalid JSON.
+        "max_tokens": 8192,
+        "messages": [
+            ClaudeMessage {
+                role: "user",
+                content: prompt,
+            }
+        ]
+    })
+}
+
 pub async fn detect_candidates_with_claude(
     transcript: &NormalizedTranscript,
     api_key: &str,
@@ -426,19 +441,7 @@ Transcript:
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
-        .json(&json!({
-            "model": model,
-            // Up to 25 candidates with hooks and rationales needs more than 1800
-            // tokens; a cut-off reply is invalid JSON.
-            "max_tokens": 8192,
-            "temperature": 0.2,
-            "messages": [
-                ClaudeMessage {
-                    role: "user",
-                    content: prompt,
-                }
-            ]
-        }))
+        .json(&build_claude_request_body(&model, prompt))
         .send()
         .await
         .context("calling Claude")?;
@@ -749,5 +752,13 @@ mod tests {
         assert_eq!(pick_model(Some("  deepseek-v4-pro "), UNSET, "fallback"), "deepseek-v4-pro");
         assert_eq!(pick_model(Some("   "), UNSET, "fallback"), "fallback");
         assert_eq!(pick_model(None, UNSET, "fallback"), "fallback");
+    }
+
+    #[test]
+    fn claude_request_omits_deprecated_temperature() {
+        let body = build_claude_request_body("claude-sonnet-5-5", "hello".to_string());
+        assert_eq!(body.get("model").and_then(|v| v.as_str()), Some("claude-sonnet-5-5"));
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body.get("max_tokens").and_then(|v| v.as_u64()), Some(8192));
     }
 }
