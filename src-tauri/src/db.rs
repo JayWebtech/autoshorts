@@ -264,7 +264,7 @@ impl Database {
             params![project_id],
         )?;
 
-        let selected_cutoff = drafts.len().min(6).max(3).min(drafts.len());
+        let selected_cutoff = drafts.len();
         let mut candidates = Vec::with_capacity(drafts.len());
 
         for (index, draft) in drafts.iter().enumerate() {

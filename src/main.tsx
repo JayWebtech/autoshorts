@@ -194,6 +194,18 @@ function App() {
   const [openrouterModel, setOpenrouterModel] = useState(() => {
     return localStorage.getItem("autoshorts_openrouter_model") || "";
   });
+  const [targetClipCount, setTargetClipCount] = useState(() => {
+    const raw = Number(localStorage.getItem("autoshorts_target_clip_count"));
+    return Number.isFinite(raw) && raw >= 1 ? String(Math.min(100, Math.round(raw))) : "10";
+  });
+  const [maxTokens, setMaxTokens] = useState(() => {
+    return localStorage.getItem("autoshorts_max_tokens") || "";
+  });
+  const MAX_TOKEN_PRESETS = ["8192", "16384", "32768", "65536"];
+  const [customMaxTokensMode, setCustomMaxTokensMode] = useState(() => {
+    const saved = localStorage.getItem("autoshorts_max_tokens") || "";
+    return Boolean(saved && !["8192", "16384", "32768", "65536"].includes(saved));
+  });
 
   const [downloadingModelName, setDownloadingModelName] = useState<string | null>(null);
   const [modelDownloadStatus, setModelDownloadStatus] = useState("");
@@ -371,6 +383,33 @@ function App() {
   useEffect(() => {
     localStorage.setItem("autoshorts_groq_model", groqModel);
   }, [groqModel]);
+
+  const resolvedTargetClipCount = (): number => {
+    const parsed = Number(targetClipCount.trim());
+    if (!Number.isFinite(parsed) || parsed < 1) return 10;
+    return Math.min(100, Math.round(parsed));
+  };
+
+  const normalizeTargetClipCount = () => {
+    setTargetClipCount(String(resolvedTargetClipCount()));
+  };
+
+  const resolvedMaxTokens = (): number | null => {
+    const parsed = Number(maxTokens.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    return Math.min(128000, Math.max(1024, Math.round(parsed)));
+  };
+
+  useEffect(() => {
+    const parsed = Number(targetClipCount.trim());
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      localStorage.setItem("autoshorts_target_clip_count", String(Math.min(100, Math.round(parsed))));
+    }
+  }, [targetClipCount]);
+
+  useEffect(() => {
+    localStorage.setItem("autoshorts_max_tokens", maxTokens);
+  }, [maxTokens]);
 
   useEffect(() => {
     localStorage.setItem("autoshorts_postonce_key", postonceKey);
@@ -585,6 +624,8 @@ function App() {
         apiKey: activeKey || null,
         provider: llmEngine,
         modelName: llmModelName(),
+        maxClips: resolvedTargetClipCount(),
+        maxTokens: resolvedMaxTokens(),
         allowDemo: false,
       });
       await refresh(projectId);
@@ -673,6 +714,8 @@ function App() {
           apiKey: activeKey || null,
           provider: llmEngine,
           modelName: llmModelName(),
+          maxClips: resolvedTargetClipCount(),
+          maxTokens: resolvedMaxTokens(),
           allowDemo,
         });
         await refresh(detail.project.id);
@@ -1115,6 +1158,53 @@ function App() {
                         </div>
                       </label>
                     )}
+                    <label>
+                      <span>Videos to Generate (1–100)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={targetClipCount}
+                        onChange={(event) => setTargetClipCount(event.target.value)}
+                        onBlur={normalizeTargetClipCount}
+                        placeholder="10"
+                      />
+                    </label>
+                    <label>
+                      <span>Max Output Tokens</span>
+                      <select
+                        value={customMaxTokensMode ? "custom" : maxTokens}
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          if (val === "custom") {
+                            setCustomMaxTokensMode(true);
+                            if (!maxTokens) setMaxTokens("16384");
+                          } else {
+                            setCustomMaxTokensMode(false);
+                            setMaxTokens(val);
+                          }
+                        }}
+                      >
+                        <option value="">Auto (Dynamic — scales with video)</option>
+                        {MAX_TOKEN_PRESETS.map((preset) => (
+                          <option key={preset} value={preset}>
+                            {Number(preset).toLocaleString()} tokens
+                          </option>
+                        ))}
+                        <option value="custom">Custom...</option>
+                      </select>
+                      {customMaxTokensMode && (
+                        <input
+                          type="number"
+                          min={1024}
+                          max={128000}
+                          step={1024}
+                          value={maxTokens}
+                          onChange={(event) => setMaxTokens(event.target.value)}
+                          placeholder="e.g. 24576"
+                        />
+                      )}
+                    </label>
                     <div className="postonce-settings-field">
                     <label>
                       <span>PostOnce API Key (posting)</span>
@@ -1227,6 +1317,18 @@ function App() {
                         {busy === "cut" ? <Loader2 className="spin" size={16} /> : <Scissors size={16} />}
                         Cut
                       </button>
+                      <label className="clip-count-input" title="Number of videos to generate (1–100)">
+                        <span>Videos</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={targetClipCount}
+                          disabled={busy !== "idle"}
+                          onChange={(event) => setTargetClipCount(event.target.value)}
+                          onBlur={normalizeTargetClipCount}
+                        />
+                      </label>
                       <button onClick={() => void moments(false)} disabled={busy !== "idle" || !detail.transcript || !canUseActiveLlm}>
                         {busy === "moments" ? <Loader2 className="spin" size={16} /> : <Sparkles size={16} />}
                         Find Viral Moments

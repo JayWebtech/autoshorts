@@ -464,6 +464,37 @@ button:disabled {
   opacity: 0.35;
 }
 
+.clip-count-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.clip-count-input input {
+  width: 44px;
+  padding: 2px 4px;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+}
+
+.clip-count-input input:focus {
+  border-color: var(--border-color-focus);
+}
+
 .transcript-list,
 .candidate-list {
   display: grid;

@@ -437,6 +437,8 @@ async fn generate_candidates(
     api_key: Option<String>,
     provider: Option<String>,
     model_name: Option<String>,
+    max_clips: Option<usize>,
+    max_tokens: Option<u32>,
     _allow_demo: bool,
 ) -> Result<Vec<Candidate>, String> {
     let db = state.db.clone();
@@ -460,12 +462,19 @@ async fn generate_candidates(
         .unwrap_or_else(|| "deepseek".to_string())
         .to_lowercase();
 
+    let requested_clips = max_clips.unwrap_or(10).clamp(1, 100);
+    let llm_config = llm::LlmGenerationConfig {
+        model_name: model_name.as_deref(),
+        max_clips: requested_clips,
+        max_tokens,
+    };
+
     let drafts = match active_provider.as_str() {
         "claude" => {
             let key = api_key
                 .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok())
                 .ok_or_else(|| "Set ANTHROPIC_API_KEY or supply Claude API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_claude(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_claude(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -473,7 +482,7 @@ async fn generate_candidates(
             let model = model_name
                 .or_else(|| std::env::var("OLLAMA_MODEL").ok())
                 .unwrap_or_else(|| "llama3.2".to_string());
-            llm::detect_candidates_with_local_llm(&normalized, &model)
+            llm::detect_candidates_with_local_llm(&normalized, &model, requested_clips, max_tokens)
                 .await
                 .map_err(to_command_error)?
         }
@@ -481,7 +490,7 @@ async fn generate_candidates(
             let key = api_key
                 .or_else(|| std::env::var("GEMINI_API_KEY").ok())
                 .ok_or_else(|| "Set GEMINI_API_KEY or supply Gemini API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_gemini(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_gemini(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -489,7 +498,7 @@ async fn generate_candidates(
             let key = api_key
                 .or_else(|| std::env::var("OPENAI_API_KEY").ok())
                 .ok_or_else(|| "Set OPENAI_API_KEY or supply OpenAI API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_openai(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_openai(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -497,7 +506,7 @@ async fn generate_candidates(
             let key = api_key
                 .or_else(|| std::env::var("OPENROUTER_API_KEY").ok())
                 .ok_or_else(|| "Set OPENROUTER_API_KEY or supply OpenRouter API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_openrouter(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_openrouter(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -505,7 +514,7 @@ async fn generate_candidates(
             let key = api_key
                 .or_else(|| std::env::var("GROQ_API_KEY").ok())
                 .ok_or_else(|| "Set GROQ_API_KEY or supply Groq API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_groq(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_groq(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -513,7 +522,7 @@ async fn generate_candidates(
             let key = api_key
                 .or_else(|| std::env::var("DEEPSEEK_API_KEY").ok())
                 .ok_or_else(|| "Set DEEPSEEK_API_KEY or supply DeepSeek API Key to generate candidates.".to_string())?;
-            llm::detect_candidates_with_deepseek(&normalized, &key, model_name.as_deref())
+            llm::detect_candidates_with_deepseek(&normalized, &key, llm_config)
                 .await
                 .map_err(to_command_error)?
         }
@@ -551,7 +560,7 @@ fn set_selected_clip_count(
 ) -> Result<Vec<Candidate>, String> {
     state
         .db
-        .set_selected_clip_count(&project_id, count.clamp(0, 10))
+        .set_selected_clip_count(&project_id, count.clamp(0, 100))
         .map_err(to_command_error)
 }
 
